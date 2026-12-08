@@ -2,7 +2,7 @@
 # Pinned release; update unchanged backends only when their file hashes differ.
 set -eu
 umask 077
-VERSION=0.1.13
+VERSION=0.1.15
 BACKEND_VERSION=0.1.0
 BASE=https://github.com/moz9/cloudflare-warp-openwrt-podkop/releases/download/v$VERSION
 fail() { echo "CF WARP: $*" >&2; exit 1; }
@@ -232,6 +232,11 @@ until ubus list luci.warp 2>/dev/null | grep -q '^luci.warp$'; do
 done
 install_started=0
 : > "$backup/complete"
+# apk keeps the user's /etc/config/warp and drops the package template next to it.
+# Remove that copy only when it is exactly this release's template.
+if [ "$pm" = apk ] && [ -f /etc/config/warp.apk-new ] && cmp -s /etc/config/warp.apk-new "$work/default-warp"; then
+    rm -f /etc/config/warp.apk-new
+fi
 # Only completed, owned snapshots rotate. A failed rollback is always preserved.
 count=0
 for old in $(ls -1d "$backup_root"/install-* 2>/dev/null | sort -r); do

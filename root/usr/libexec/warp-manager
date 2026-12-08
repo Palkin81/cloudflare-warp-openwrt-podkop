@@ -755,6 +755,14 @@ do_reconnect() {
 	connect_tunnel 'reconnected' 1 0
 }
 
+# Watchdog only: a recovery that scans for another endpoint. The watchdog keeps running
+# (recovery=1); a scan that finds nothing exits before the running tunnel is touched, and a
+# failed switch rolls back to the previous configuration.
+do_recover_rescan() {
+	acquire_lock
+	connect_tunnel 'rescanned' 1 1
+}
+
 do_recover() {
 	acquire_lock
 	network_reload_needed=0
@@ -886,5 +894,6 @@ case "${1:-}" in
 	status) do_status ;;
 	unregister) do_unregister ;;
 	recover) do_recover ;;
+	recover-rescan) do_recover_rescan ;;
 	*) emit_error 'invalid_action' ;;
 esac

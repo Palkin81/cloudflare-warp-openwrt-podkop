@@ -137,13 +137,15 @@ PersistentKeepalive = 25
         text = MANAGER.read_text(encoding="utf-8")
         dispatch = re.search(r'case "\$\{1:-\}" in\n(?P<body>.*?)\nesac\s*$', text, re.S)
         self.assertIsNotNone(dispatch)
-        actions = re.findall(r'^\s*([a-z]+)\)\s+do_', dispatch.group("body"), re.M)
+        actions = re.findall(r'^\s*([a-z-]+)\)\s+do_', dispatch.group("body"), re.M)
         self.assertEqual(
             actions,
-            ["register", "enable", "disable", "reconnect", "status", "unregister", "recover"],
+            ["register", "enable", "disable", "reconnect", "status", "unregister", "recover", "recover-rescan"],
         )
         rpc = RPC.read_text(encoding="utf-8")
         self.assertNotIn("recover: true", rpc)
+        self.assertNotIn("recover-rescan", rpc)
+        self.assertIn("connect_tunnel 'rescanned' 1 1", text)
 
     def test_route_dns_and_firewall_safety(self):
         manager = MANAGER.read_text(encoding="utf-8")
@@ -312,6 +314,14 @@ PersistentKeepalive = 25
         self.assertIn("sha256sum -c", installer)
         self.assertIn("warp-setup", installer)
         self.assertEqual((ROOT / "install.sh").read_bytes(), (ROOT / "i").read_bytes())
+
+    def test_tunnel_probes_ignore_proxy_environment(self):
+        # An https_proxy in the caller's environment (an installer run through a proxy) must not
+        # send the tunnel check through that proxy: the probe would fail and the install roll back.
+        for path in sorted((ROOT / "root/usr/libexec").glob("warp-*")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"\bcurl\b[^\n]*--interface", line):
+                    self.assertIn("--noproxy '*'", line, f"{path.name}:{number}")
 
 
 if __name__ == "__main__":
