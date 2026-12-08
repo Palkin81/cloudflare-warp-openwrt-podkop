@@ -4,7 +4,7 @@ const fs=require('node:fs'), os=require('node:os'), path=require('node:path'), c
 const {spawnSync}=require('node:child_process');
 const version=fs.readFileSync(path.join(__dirname,'../install-podkop.sh'),'utf8').match(/^VERSION=(.+)$/m)[1].trim();
 const shell=process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'sh';
-function scenario({pm='opkg',badHash=false,failInstall=false,failSetup=false,pending=false,arch='aarch64_cortex-a53'}={}) {
+function scenario({pm='opkg',badHash=false,failInstall=false,failSetup=false,pending=false,arch='aarch64_cortex-a53',apkNew=''}={}) {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'warp-install-'));
  const root=dir.replaceAll('\\','/').replace(/^([A-Za-z]):/,(_,d)=>'/'+d.toLowerCase());
  try {
@@ -46,6 +46,7 @@ install_mock(){
  cp "$ROOT/payload/"* "$ROOT/usr/libexec/"
  chmod +x "$ROOT/usr/libexec/warp-setup"
  echo default > "$ROOT/etc/config/warp"
+ ${apkNew?`printf '%s\n' '${apkNew}' > "$ROOT/etc/config/warp.apk-new"`:''}
  echo install >> "$ROOT/calls"
  return ${failInstall?7:0}
 }
@@ -53,7 +54,7 @@ ${pm==='opkg'?`opkg(){ case "$1" in status) case "$2" in warp-*|luci-app-warp) r
 `;
   fs.writeFileSync(path.join(dir,'run.sh'),mocks+src);
   const r=spawnSync(shell,[path.join(dir,'run.sh')],{encoding:'utf8',timeout:20000});
-  return {code:r.status,log:r.stdout+r.stderr,exists:fs.existsSync(path.join(dir,'usr/libexec/warp-setup')),calls:fs.existsSync(path.join(dir,'calls'))?fs.readFileSync(path.join(dir,'calls'),'utf8'):''};
+  return {code:r.status,log:r.stdout+r.stderr,exists:fs.existsSync(path.join(dir,'usr/libexec/warp-setup')),apkNew:fs.existsSync(path.join(dir,'etc/config/warp.apk-new')),calls:fs.existsSync(path.join(dir,'calls'))?fs.readFileSync(path.join(dir,'calls'),'utf8'):''};
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
 for(const pm of ['opkg','apk']){
@@ -62,5 +63,7 @@ for(const pm of ['opkg','apk']){
  test(`${pm}: package failure restores introduced files`,()=>{const r=scenario({pm,failInstall:true});assert.notEqual(r.code,0,r.log);assert.equal(r.exists,false,r.log);});
  test(`${pm}: connection failure is not reported as ready`,()=>{const r=scenario({pm,failSetup:true});assert.notEqual(r.code,0,r.log);assert.equal(r.exists,true,r.log);assert.match(r.log,/setup is incomplete/);});
 }
+test('apk: unchanged package config template is not left behind',()=>{const r=scenario({pm:'apk',apkNew:'default'});assert.equal(r.code,0,r.log);assert.equal(r.apkNew,false,r.log);});
+test('apk: a different .apk-new file is kept',()=>{const r=scenario({pm:'apk',apkNew:'edited'});assert.equal(r.code,0,r.log);assert.equal(r.apkNew,true,r.log);});
 test('pending edits prevent installation',()=>{const r=scenario({pending:true});assert.notEqual(r.code,0);assert.equal(r.calls,'');});
 test('unsupported CPU fails before installation',()=>{const r=scenario({arch:'mips_24kc'});assert.notEqual(r.code,0);assert.equal(r.calls,'');});

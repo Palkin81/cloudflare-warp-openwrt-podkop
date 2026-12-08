@@ -315,6 +315,14 @@ PersistentKeepalive = 25
         self.assertIn("warp-setup", installer)
         self.assertEqual((ROOT / "install.sh").read_bytes(), (ROOT / "i").read_bytes())
 
+    def test_tunnel_probes_ignore_proxy_environment(self):
+        # An https_proxy in the caller's environment (an installer run through a proxy) must not
+        # send the tunnel check through that proxy: the probe would fail and the install roll back.
+        for path in sorted((ROOT / "root/usr/libexec").glob("warp-*")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"\bcurl\b[^\n]*--interface", line):
+                    self.assertIn("--noproxy '*'", line, f"{path.name}:{number}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
