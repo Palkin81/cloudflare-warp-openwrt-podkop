@@ -13,19 +13,49 @@ PING_BIN="${WARP_PING_BIN:-/bin/ping}"
 INTERVAL="${WARP_WATCHDOG_INTERVAL:-30}"
 MAX_FAILURES="${WARP_WATCHDOG_FAILURES:-5}"
 RECOVERY_PAUSE="${WARP_WATCHDOG_RECOVERY_PAUSE:-120}"
+# After this many restarts of the same endpoint with no healthy check in between, the next
+# recovery rescans for another endpoint (0 = never). A restart cannot help when the path to
+# the endpoint itself is dead.
+RESCAN_AFTER="${WARP_WATCHDOG_RESCAN_AFTER:-2}"
+SYS_NET="${WARP_SYS_NET:-/sys/class/net}"
 LAST_RECOVERY="$STATE_DIR/last_recovery"
+LAST_ERROR="$STATE_DIR/last_error"
+# A healthy data plane clears an error older than this many seconds (0 = never), so the panel
+# does not show «error» for days after an outage that is long over. rollback_failed stays: the
+# configuration may need a look even while traffic flows.
+ERROR_CLEAR_AFTER="${WARP_WATCHDOG_ERROR_CLEAR_AFTER:-600}"
 
 failures=0
+failed_recoveries=0
 last_rx=0
 
 log() {
 	logger -t warp-watchdog -- "$1"
 }
 
+clear_stale_error() {
+	[ "$ERROR_CLEAR_AFTER" -gt 0 ] 2>/dev/null || return 0
+	[ -s "$LAST_ERROR" ] || return 0
+	code=$(sed -n '1p' "$LAST_ERROR" 2>/dev/null || true)
+	[ "$code" != rollback_failed ] || return 0
+	changed=$(date -r "$LAST_ERROR" +%s 2>/dev/null || printf '0')
+	now=$(date +%s 2>/dev/null || printf '0')
+	case "$changed" in ''|*[!0-9]*) return 0 ;; esac
+	case "$now" in ''|*[!0-9]*) return 0 ;; esac
+	[ "$changed" -gt 0 ] && [ "$now" -ge "$changed" ] || return 0
+	[ $((now - changed)) -ge "$ERROR_CLEAR_AFTER" ] || return 0
+	# a manager operation may be writing a new error right now
+	[ ! -d "$LOCK_DIR" ] || return 0
+	warp_operation_busy && return 0
+	rm -f -- "$LAST_ERROR" 2>/dev/null || return 0
+	log "AWG data plane is healthy; cleared a stale error: $code"
+}
+
 while sleep "$INTERVAL"; do
 	warp_operation_busy && continue
 	[ ! -e "$DISABLED_FILE" ] || {
 		failures=0
+		failed_recoveries=0
 		last_rx=0
 		continue
 	}
@@ -35,17 +65,19 @@ while sleep "$INTERVAL"; do
 	backend=$($UCI_BIN -q get warp.main.actual_backend 2>/dev/null || true)
 	if ! printf '%s' "$iface" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]{0,14}$'; then
 		failures=0
+		failed_recoveries=0
 		last_rx=0
 		continue
 	fi
 	[ "$backend" = amneziawg ] || {
 		failures=0
+		failed_recoveries=0
 		last_rx=0
 		continue
 	}
 	handshake_ok=0
 	rx_before=0
-	if [ -r "/sys/class/net/$iface/tun_flags" ]; then
+	if [ -r "$SYS_NET/$iface/tun_flags" ]; then
 		handshake=$($AWG_CTL_BIN get "$iface" last_handshake_time_sec 2>/dev/null || true)
 		rx_before=$($AWG_CTL_BIN get "$iface" rx_bytes 2>/dev/null || printf '0')
 		now=$(date +%s 2>/dev/null || printf '0')
@@ -67,6 +99,8 @@ while sleep "$INTERVAL"; do
 	last_rx=$rx_after
 	if [ "$handshake_ok" -eq 1 ] && { [ "$ping_ok" -eq 1 ] || [ "$traffic_ok" -eq 1 ]; }; then
 		failures=0
+		failed_recoveries=0
+		clear_stale_error
 		continue
 	fi
 
@@ -78,8 +112,15 @@ while sleep "$INTERVAL"; do
 	printf '%s failures=%s mem_available_kb=%s load=%s\n' \
 		"$stamp" "$failures" "$mem_available" "$load_average" >"$LAST_RECOVERY" 2>/dev/null || true
 	chmod 600 "$LAST_RECOVERY" 2>/dev/null || true
-	log "AWG data plane failed $failures checks; restarting the current endpoint (MemAvailable=${mem_available}kB load=${load_average})"
-	result=$($MANAGER recover 2>&1 || true)
+	if [ "$RESCAN_AFTER" -gt 0 ] 2>/dev/null && [ "$failed_recoveries" -ge "$RESCAN_AFTER" ]; then
+		log "AWG data plane failed $failures checks after $failed_recoveries restarts; rescanning for another endpoint (MemAvailable=${mem_available}kB load=${load_average})"
+		result=$($MANAGER recover-rescan 2>&1 || true)
+		failed_recoveries=0
+	else
+		log "AWG data plane failed $failures checks; restarting the current endpoint (MemAvailable=${mem_available}kB load=${load_average})"
+		result=$($MANAGER recover 2>&1 || true)
+		failed_recoveries=$((failed_recoveries + 1))
+	fi
 	log "$result"
 	failures=0
 	sleep "$RECOVERY_PAUSE"
