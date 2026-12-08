@@ -137,13 +137,15 @@ PersistentKeepalive = 25
         text = MANAGER.read_text(encoding="utf-8")
         dispatch = re.search(r'case "\$\{1:-\}" in\n(?P<body>.*?)\nesac\s*$', text, re.S)
         self.assertIsNotNone(dispatch)
-        actions = re.findall(r'^\s*([a-z]+)\)\s+do_', dispatch.group("body"), re.M)
+        actions = re.findall(r'^\s*([a-z-]+)\)\s+do_', dispatch.group("body"), re.M)
         self.assertEqual(
             actions,
-            ["register", "enable", "disable", "reconnect", "status", "unregister", "recover"],
+            ["register", "enable", "disable", "reconnect", "status", "unregister", "recover", "recover-rescan"],
         )
         rpc = RPC.read_text(encoding="utf-8")
         self.assertNotIn("recover: true", rpc)
+        self.assertNotIn("recover-rescan", rpc)
+        self.assertIn("connect_tunnel 'rescanned' 1 1", text)
 
     def test_route_dns_and_firewall_safety(self):
         manager = MANAGER.read_text(encoding="utf-8")
